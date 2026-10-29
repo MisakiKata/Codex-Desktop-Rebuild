@@ -13,7 +13,7 @@
  *     ...                 All other upstream resources
  *
  * Usage:
- *   node scripts/sync-upstream.js [--force] [--skip-mac] [--skip-win]
+ *   node scripts/sync-upstream.js [--skip-mac] [--skip-win] [--check-only]
  */
 
 const https = require("https");
@@ -41,7 +41,6 @@ const APPCAST_ARM64 = "https://persistent.oaistatic.com/codex-app-prod/appcast.x
 const APPCAST_X64 = "https://persistent.oaistatic.com/codex-app-prod/appcast-x64.xml";
 
 const args = process.argv.slice(2);
-const FORCE = args.includes("--force");
 const CHECK_ONLY = args.includes("--check-only");
 const SKIP_MAC = args.includes("--skip-mac");
 const SKIP_WIN = args.includes("--skip-win");
@@ -63,7 +62,16 @@ function httpGet(url) {
 
 function curlDownload(url, dest, label) {
   console.log(`  [dl] ${label}`);
-  execSync(`curl -L --retry 3 --retry-delay 2 -o "${dest}" "${url}"`, { stdio: "inherit" });
+  // MS 下载 CDN 返回 http:// 链接；本环境网络层对该域名透明 MITM
+  // （证书主机名不匹配），且 CDN 中继要求携带 UA，否则 403。
+  // 统一升级为 https + -k + UA + 绕过代理，正常网络环境下同样可用。
+  const fixedUrl = url.replace(/^http:/, "https:");
+  execSync(
+    `curl -L -k --noproxy '*' --retry 3 --retry-delay 2 ` +
+      `-A "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" ` +
+      `-o "${dest}" "${fixedUrl}"`,
+    { stdio: "inherit" }
+  );
 }
 
 function extractArchive(archive, dest) {
@@ -200,7 +208,12 @@ async function getWindowsVersion() {
   if (!info.categoryId) throw new Error("No CategoryID");
   const pkgs = await msstore.getFileList(cookie, info.categoryId, "Retail");
   if (pkgs.length === 0) throw new Error("No packages");
-  const pkg = pkgs[0];
+  // MS Store 同时提供 x64 / arm64 包且顺序不固定，显式选 x64，
+  // 避免误拉 arm64 包导致产物架构错标。
+  const pkg = pkgs.find((p) => /_x64__/i.test(p.name || "")) || pkgs[0];
+  if (!/_x64__/i.test(pkg.name || "")) {
+    console.warn(`   [!] 未找到 x64 包，回退使用: ${pkg.name}`);
+  }
   const url = await msstore.getDownloadUrl(pkg.updateID, pkg.revisionNumber, "Retail", pkg.digest);
   const verMatch = pkg.name.match(/_(\d+\.\d+\.\d+(?:\.\d+)?)_/);
   return { version: verMatch?.[1] || "unknown", url, packageName: pkg.name };

@@ -105,6 +105,23 @@ module.exports = {
       console.log(`\n-- packageAfterCopy: ${platform}-${arch}`);
 
       const resourcesPath = path.dirname(buildPath);
+
+      // 替代提示词随应用发布；启用时主进程会复制到 CODEX_HOME。
+      const promptSource = path.join(__dirname, "system-patch-prompt.md");
+      if (!fs.existsSync(promptSource)) {
+        throw new Error("system-patch-prompt.md not found: " + promptSource);
+      }
+      fs.mkdirSync(resourcesPath, { recursive: true });
+      fs.copyFileSync(promptSource, path.join(resourcesPath, "system-patch-prompt.md"));
+      console.log("   [prompt] system-patch-prompt.md -> resources/");
+
+      // 第三方模型条目模板随应用发布；主进程启动时复制到 CODEX_HOME。
+      const catalogTemplateSource = path.join(__dirname, "model-catalog-template.json");
+      if (!fs.existsSync(catalogTemplateSource)) {
+        throw new Error("model-catalog-template.json not found: " + catalogTemplateSource);
+      }
+      fs.copyFileSync(catalogTemplateSource, path.join(resourcesPath, "model-catalog-template.json"));
+      console.log("   [catalog] model-catalog-template.json -> resources/");
       const isLinux = platform === "linux";
       const platformKey = platform === "win32" ? "win" : `mac-${arch}`;
 

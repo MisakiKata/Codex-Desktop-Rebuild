@@ -9,7 +9,19 @@
  *      electron.commandLine.appendSwitch('proxy-server', url)
  *      electron.commandLine.appendSwitch('proxy-bypass-list', bypass)
  *
- *   ② Child processes → codex.exe (Rust), shell (git/curl), ...
+ *   ② Session level   → webview partitions (codex-browser-app, mcp-app-sandbox)
+ *      session.setProxy({ proxyRules, proxyBypassRules }) on every session,
+ *      including ones created later (app.on('session-created')). The
+ *      command-line switch alone does not reliably reach partition sessions.
+ *
+ *   ③ DNS guards      → DoH probes to dns.google go DIRECT (never through the
+ *      proxy) and time out for the whole request budget, after which hostnames
+ *      fail to resolve (-105/-109) and the app reports "无法加载工作空间设置".
+ *      We disable QUIC (UDP never crosses an HTTP proxy) and map the DoH
+ *      endpoints to loopback so the probe fails instantly and Chromium falls
+ *      back to the OS resolver. Opt out with `proxy_kill_doh = false`.
+ *
+ *   ④ Child processes → codex.exe (Rust), shell (git/curl), ...
  *      process.env.HTTPS_PROXY / HTTP_PROXY / ALL_PROXY / NO_PROXY
  *      Upstream already forwards these to spawned children via its env
  *      allow-lists in application-network-startup and startup-requirements.
@@ -22,6 +34,8 @@
  *   proxy_server = "127.0.0.1:10809"
  *   proxy_protocol = "http"        # http | socks5 | socks5h | socks4
  *   proxy_bypass = ["localhost", "127.0.0.1", "<local>"]
+ *   proxy_kill_doh = true          # optional, default true
+ *   proxy_warmup = true            # optional, default true (connection warm-up)
  *
  * CODEX_HOME is resolved by the caller; this hook runs before that happens,
  * so we mirror the same default (~/.codex) and honour an explicit CODEX_HOME.
@@ -43,7 +57,7 @@ const { parse } = require("acorn");
 const { locateBundles, relPath, SRC_DIR } = require("./patch-util");
 
 const MARKER = "[CodexProxy]";
-const MARKER_VERSION = "v4";
+const MARKER_VERSION = "v8";
 const CURRENT_MARKER = `${MARKER} ${MARKER_VERSION}`;
 
 // ──────────────────────────────────────────────
@@ -112,9 +126,70 @@ const PAYLOAD = `
     var url=proto+"://"+sec.proxy_server;
     var by=Array.isArray(sec.proxy_bypass)&&sec.proxy_bypass.length
       ?sec.proxy_bypass:["localhost","127.0.0.1","<local>"];
-    // Chromium stack: main process + renderer
+
+    // ① Chromium stack (main + renderer): only accepted before app ready.
     e.app.commandLine.appendSwitch("proxy-server",url);
     e.app.commandLine.appendSwitch("proxy-bypass-list",by.join(";"));
+
+    // ② QUIC/HTTP3 uses UDP, which no HTTP proxy carries. Chromium happily
+    //    tries it for chatgpt.com / dns.google and blocks for the full timeout.
+    e.app.commandLine.appendSwitch("disable-quic");
+
+    // ③ DoH kill-switch: Chromium's secure-DNS probes hit dns.google directly
+    //    (not through the proxy) and time out, which makes hostnames
+    //    unresolvable (-105) even though the proxy itself is fine. Map the DoH
+    //    endpoints to loopback so the probe fails instantly and Chromium falls
+    //    back to the OS resolver. Set proxy_kill_doh = false to keep DoH.
+    if(sec.proxy_kill_doh!==false){
+      e.app.commandLine.appendSwitch("host-resolver-rules",
+        "MAP dns.google 127.0.0.1 , MAP dns.google. 127.0.0.1 , MAP chrome.cloudflare-dns.com 127.0.0.1");
+      e.app.commandLine.appendSwitch("disable-features","DnsOverHttps");
+    }
+
+    // ④ Session-level proxy: webview partitions (codex-browser-app,
+    //    mcp-app-sandbox) do not reliably inherit the command-line switch.
+    //    Chromium has no socks5h scheme; socks5 already resolves remotely.
+    var rules=(proto==="socks5h"?"socks5":proto)+"://"+sec.proxy_server;
+    var bypass=by.join(",");
+    function applyProxy(s){
+      try{ if(s&&s.setProxy) return s.setProxy({proxyRules:rules,proxyBypassRules:bypass}).catch(function(){}); }catch(_){}
+    }
+    try{ e.app.on("session-created",function(s){applyProxy(s)}); }catch(_){}
+    // ⑤ Connection warm-up: on a cold start the first proxied request pays DNS
+    //    (at the proxy) + TCP + TLS at once, and the app's workspace-policy
+    //    fetch has a short client-side timeout — that is the intermittent
+    //    "无法加载工作空间设置" (retrying a few times always works). Fire a few
+    //    throwaway requests right after ready so the pool is warm before the
+    //    renderer asks for anything. Disable with proxy_warmup = false.
+    function warmup(){
+      try{
+        var ses=e.session.defaultSession;
+        // Keep this LIGHT: v7 tried 8 staged requests incl. the workspace
+        // endpoint and measured worse (the extra connections competed with the
+        // app's own first request through the proxy). 4 requests over 3s is
+        // enough to warm DNS/TCP/TLS without contention.
+        var urls=["https://chatgpt.com/","https://chatgpt.com/backend-api/codex/models?client_version=0"];
+        var delays=[0,600,1500,3000];
+        delays.forEach(function(d,i){
+          var u=urls[i%urls.length];
+          setTimeout(function(){
+            try{
+              var r=e.net.request({method:"GET",url:u,session:ses});
+              r.on("error",function(){});
+              r.on("response",function(){ try{r.abort()}catch(_){} });
+              r.end();
+            }catch(_){}
+          },d);
+        });
+      }catch(_){}
+    }
+    try{
+      if(e.app.whenReady) e.app.whenReady().then(function(){
+        try{ applyProxy(e.session.defaultSession); }catch(_){}
+        if(sec.proxy_warmup!==false) warmup();
+      }).catch(function(){});
+    }catch(_){}
+
     // Child processes (codex.exe, shell tools) inherit these at spawn time
     process.env.HTTP_PROXY=url;
     process.env.HTTPS_PROXY=url;

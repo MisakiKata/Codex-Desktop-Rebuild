@@ -26,6 +26,13 @@ const PATCHES = [
   // Renderer patch: web_search's MCP context was gated to official models only.
   // Relaxes the three gates so it also works with third-party providers.
   "patch-websearch-mcp.js",
+  // Renderer patch: UI model writes only carry `model`, never `model_provider`,
+  // so switching provider leaves a stale model name behind. Injects the matching
+  // model_provider edit into config/batchWrite at the request-client chokepoint.
+  "patch-model-provider-pair.js",
+  "patch-rail-button.js",
+  // 桌面宠物：把本地素材的白龙嵌进渲染层（纯 DOM，素材走本地接口 /pet/*）
+  "patch-pet-overlay.js",
   // Removed — see README:
   //   patch-copyright.js      cosmetic only (About dialog text); keeping upstream
   //   patch-fast-mode.js      upstream dropped the auth gate; fast_mode now only

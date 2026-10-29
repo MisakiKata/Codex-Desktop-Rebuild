@@ -1,0 +1,25 @@
+{
+  "_comment": "供应商矩阵：同一模型可出现在多个供应商下（靠 slug 的 @providerId 后缀区分）。由 tools/build-providers.js 消费，或本地管理页可视化编辑。",
+  "include_official": true,
+  "providers": [
+    {
+      "id": "provA",
+      "name": "供应商A",
+      "base_url": "https://api.deepseek.com",
+      "wire_api": "responses",
+      "env_key": "A_KEY",
+      "models": [
+        "deepseek-v4-pro",
+        { "id": "deepseek-chat", "display_name": "DeepSeek Chat" }
+      ]
+    },
+    {
+      "id": "provB",
+      "name": "供应商B",
+      "base_url": "https://api.other-provider.com/v1",
+      "wire_api": "responses",
+      "env_key": "B_KEY",
+      "models": ["deepseek-v4-pro"]
+    }
+  ]
+}

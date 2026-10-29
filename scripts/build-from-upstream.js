@@ -12,6 +12,7 @@
  */
 const fs = require("fs");
 const path = require("path");
+const ROOT = path.join(__dirname, "..");
 const { execSync } = require("child_process");
 
 const PROJECT_ROOT = path.resolve(__dirname, "..");
@@ -85,21 +86,53 @@ function copyRecursive(src, dest) {
   return count;
 }
 
+/** 替代提示词随应用发布；启用时主进程会复制到 CODEX_HOME。 */
+function copySystemPrompt(destDir) {
+  const src = path.join(ROOT, "system-patch-prompt.md");
+  if (!fs.existsSync(src)) throw new Error("system-patch-prompt.md not found: " + src);
+  fs.mkdirSync(destDir, { recursive: true });
+  const dest = path.join(destDir, "system-patch-prompt.md");
+  fs.copyFileSync(src, dest);
+  console.log(`   [prompt] system-patch-prompt.md -> ${path.relative(ROOT, dest)}`);
+}
+
+/** 第三方模型条目模板随应用发布；主进程启动时复制到 CODEX_HOME。 */
+function copyModelCatalogTemplate(destDir) {
+  const src = path.join(ROOT, "model-catalog-template.json");
+  if (!fs.existsSync(src)) throw new Error("model-catalog-template.json not found: " + src);
+  fs.mkdirSync(destDir, { recursive: true });
+  const dest = path.join(destDir, "model-catalog-template.json");
+  fs.copyFileSync(src, dest);
+  console.log(`   [catalog] model-catalog-template.json -> ${path.relative(ROOT, dest)}`);
+}
+
 function resolveCodexVendor(platform) {
   const triple = TARGET_TRIPLE_MAP[platform];
   if (!triple) return null;
   const binName = platform === "win" ? "codex.exe" : "codex";
 
+  // @cometix/codex 平台包的 vendor 布局:
+  //   <=0.156: vendor/<triple>/codex/<bin>
+  //   >=0.157: vendor/<triple>/bin/<bin>
+  const SUBDIRS = ["codex", "bin"];
+  const findIn = (base) => {
+    for (const sub of SUBDIRS) {
+      const p = path.join(base, sub, binName);
+      if (fs.existsSync(p)) return p;
+    }
+    return null;
+  };
+
   // Try platform-specific package (0.128+)
   const PKG_MAP = { "mac-arm64": "codex-darwin-arm64", "mac-x64": "codex-darwin-x64", "win": "codex-win32-x64" };
   const platPkg = PKG_MAP[platform];
   if (platPkg) {
-    const p = path.join(PROJECT_ROOT, "node_modules", "@cometix", platPkg, "vendor", triple, "codex", binName);
-    if (fs.existsSync(p)) return p;
+    const p = findIn(path.join(PROJECT_ROOT, "node_modules", "@cometix", platPkg, "vendor", triple));
+    if (p) return p;
   }
   // Try old-style vendor (pre-0.128)
-  const localPath = path.join(PROJECT_ROOT, "node_modules", "@cometix", "codex", "vendor", triple, "codex", binName);
-  if (fs.existsSync(localPath)) return localPath;
+  const p0 = findIn(path.join(PROJECT_ROOT, "node_modules", "@cometix", "codex", "vendor", triple));
+  if (p0) return p0;
 
   // npm pack fallback — fetch platform-specific package
   // First get latest cometix base version, then append platform suffix
@@ -122,17 +155,25 @@ function resolveCodexVendor(platform) {
   const tmpDir = path.join(require("os").tmpdir(), "cometix-codex-pack");
   fs.mkdirSync(tmpDir, { recursive: true });
   try {
-    const tgzName = execSync(`npm pack ${platPkgSpec} --pack-destination "${tmpDir}"`, {
+    // npm pack 的 stdout 里混有若干 "npm notice" 行，取最后一行的做法不可靠，
+    // 显式筛出 .tgz 文件名。
+    const packOut = execSync(`npm pack ${platPkgSpec} --pack-destination "${tmpDir}"`, {
       cwd: tmpDir, encoding: "utf-8", stdio: ["pipe", "pipe", "pipe"],
-    }).trim().split("\n").pop();
+    }).toString();
+    const tgzName = packOut
+      .split("\n")
+      .map((s) => s.trim())
+      .filter((s) => s.toLowerCase().endsWith(".tgz"))
+      .pop();
+    if (!tgzName) throw new Error("npm pack 未返回 .tgz 文件名");
     const extractDir = path.join(tmpDir, "extracted");
     clearDir(extractDir);
     // GNU tar on Windows (Git Bash) can choke on drive-letter paths — extract
     // via Python's tarfile instead, which is always available and portable.
     const py = process.env.PYTHON || "python";
     execSync(`${py} -c "import tarfile,sys; tarfile.open(sys.argv[1]).extractall(sys.argv[2])" "${path.join(tmpDir, tgzName)}" "${extractDir}"`, { stdio: "pipe" });
-    const p = path.join(extractDir, "package", "vendor", triple, "codex", binName);
-    if (fs.existsSync(p)) return p;
+    const p = findIn(path.join(extractDir, "package", "vendor", triple));
+    if (p) return p;
   } catch (e) {
     console.log(`   [!] npm pack failed: ${e.message}`);
   }
@@ -183,6 +224,8 @@ function buildMac(platform) {
   execSync(`ditto "${appPath}" "${outApp}"`);
 
   const resourcesDir = path.join(outApp, "Contents", "Resources");
+  copySystemPrompt(resourcesDir);
+  copyModelCatalogTemplate(resourcesDir);
 
   // 3. Repack patched ASAR
   const asarPath = path.join(resourcesDir, "app.asar");
@@ -223,6 +266,59 @@ function buildMac(platform) {
 }
 
 // ─── Windows build ──────────────────────────────────────────────
+
+// ─── 产物补丁标记校验 ───────────────────────────────────────────
+// 打包后必须确认补丁真的进了 ASAR：少一个标记就说明 patch 没跑/没命中，不允许出包。
+const ASAR_MARKER_CHECKS = [
+  {
+    re: /webview\/assets\/app-initial-.*\.js$/,
+    desc: "渲染层补丁",
+    markers: ["/* [CxPair] helper v11 */", "/* [CxPairRuntime] v3 */", "/* [CxRail] v1 */"],
+  },
+  {
+    re: /\.vite\/build\/main-.*\.js$/,
+    desc: "主进程补丁",
+    markers: ["/* [CxBootInline] v2 */"],
+  },
+];
+
+/** 把 ASAR 里的路径转成当前平台的分隔符（Windows 用反斜杠）。 */
+function asarNativePath(file) {
+  return String(file).replace(/^[\\/]+/, "").split(/[\\/]+/).join(path.sep);
+}
+
+/** 校验 ASAR 里必须带上的补丁标记；缺一个就退出，不出包。 */
+function verifyAsarMarkers(asarPath) {
+  let asar;
+  try { asar = require("@electron/asar"); }
+  catch (e) {
+    console.error("[x] 无法加载 @electron/asar，无法校验产物补丁标记");
+    process.exit(1);
+  }
+  let files = [];
+  try { files = asar.listPackage(asarPath); }
+  catch (e) {
+    console.error("[x] 无法读取 ASAR 目录: " + e.message);
+    process.exit(1);
+  }
+  const missing = [];
+  for (const check of ASAR_MARKER_CHECKS) {
+    const hit = files.find((f) => check.re.test(String(f).replace(/\\/g, "/").replace(/^\/+/, "")));
+    if (!hit) { missing.push(check.desc + "：ASAR 里找不到对应的 bundle"); continue; }
+    let text = "";
+    try { text = asar.extractFile(asarPath, asarNativePath(hit)).toString("utf8"); }
+    catch (e) { missing.push(check.desc + "：读取 bundle 失败（" + e.message + "）"); continue; }
+    for (const marker of check.markers) {
+      if (!text.includes(marker)) missing.push(check.desc + "：缺少标记 " + marker);
+    }
+  }
+  if (missing.length) {
+    console.error("[x] ASAR 补丁标记校验失败（补丁可能没跑或没命中）：");
+    for (const m of missing) console.error("    - " + m);
+    process.exit(1);
+  }
+  console.log("   [ok] ASAR 补丁标记校验通过");
+}
 
 function buildWin(platform) {
   const platformDir = path.join(SRC_DIR, platform);
@@ -265,6 +361,23 @@ function buildWin(platform) {
   // copyRecursive overwrites in place, so an existing tree is refreshed
   // without needing a bulk delete (which filesystem guards may block).
   copyRecursive(appDir, outApp);
+  copySystemPrompt(outApp);
+  copyModelCatalogTemplate(outApp);
+
+  // 桌宠素材跟随安装目录（不写 C 盘）：repo/pet-assets -> out/<app>/pet-assets
+  const petSrc = path.join(ROOT, "pet-assets");
+  if (fs.existsSync(petSrc)) {
+    console.log("   [pet] pet-assets/ -> out/");
+    copyRecursive(petSrc, path.join(outApp, "pet-assets"));
+  }
+  // 独立置顶窗口需要这两个文件（与 exe 同级）
+  for (const f of [["scripts/pet-client.js", "pet-client.js"], ["pet-window.html", "pet-window.html"]]) {
+    const src = path.join(ROOT, f[0]);
+    if (fs.existsSync(src)) {
+      fs.copyFileSync(src, path.join(outApp, f[1]));
+      console.log(`   [pet] ${f[1]} -> out/`);
+    }
+  }
 
   for (const { name, buf } of savedManifestExes) {
     const dest = path.join(outApp, name);
@@ -288,6 +401,9 @@ function buildWin(platform) {
   // Repack patched ASAR
   console.log("   [asar pack] _asar/ -> app.asar");
   execSync(`npx asar pack "${asarDir}" "${asarPath}"`);
+
+  // 补丁必须真的进了产物：少一个标记就说明 patch 没跑或没命中，直接失败不出包
+  verifyAsarMarkers(asarPath);
 
   // Compute new hash and patch exe
   const newHash = computeAsarHeaderHash(asarPath);
@@ -424,10 +540,31 @@ function updateAsarIntegrity(asarPath, infoPlistPath) {
 
 // ─── Shared ─────────────────────────────────────────────────────
 
+/** 从 `codex --version` 里取 x.y.z，用于判断能不能替换 */
+function codexVersion(bin) {
+  try {
+    const out = execSync(`"${bin}" --version`, { encoding: "utf8", timeout: 20000 });
+    const m = /(\d+)\.(\d+)\.(\d+)/.exec(out);
+    return m ? [Number(m[1]), Number(m[2]), Number(m[3]), m[0]] : null;
+  } catch { return null; }
+}
+function cmpVer(a, b) {
+  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] - b[i];
+  return 0;
+}
+
 function replaceCodex(platform, resourcesDir, binName) {
   const vendor = resolveCodexVendor(platform);
   if (vendor) {
     const dest = path.join(resourcesDir, binName);
+    // 新桌面端会调用更高版本的 app-server RPC（如启动策略读取）；用旧 CLI 替换会导致
+    // 启动即「无法加载组织设置 / 应用已暂停」。这里做一次版本闸：cometimex 比上游旧就保留上游。
+    const upVer = codexVersion(dest);
+    const vdVer = codexVersion(vendor);
+    if (upVer && vdVer && cmpVer(vdVer, upVer) < 0) {
+      console.log(`   [codex] 上游 ${upVer[3]} > cometimex ${vdVer[3]}，保留上游二进制（否则新版桌面端启动会被策略门控拦住）`);
+      return;
+    }
     fs.copyFileSync(vendor, dest);
     try { fs.chmodSync(dest, 0o755); } catch {}
     console.log(`   [codex] replaced with @cometix/codex`);
