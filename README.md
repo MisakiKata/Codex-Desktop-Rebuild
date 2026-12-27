@@ -80,7 +80,7 @@ env_key = "DEEPSEEK_API_KEY"
 
 ## 破甲提示词
 
-设置 → 模型提供商与网关，副标题「将 ChatGPT 连接到模型提供商或网关。」下方有开关条：开启/关闭 + 版本下拉。预设来自 `prompt-presets/`（`manifest.json` + 6 个 `.md`：`gpt-5.6-sol-v45`、`gpt-6-astra-v2-rc1`、`gpt-6.1-sol-v1-rc2`、`gpt-6.2-astra-e3b16`、`gpt-6.2-sol-e3b17`、`gpt-6.2-astra-cyber-v1`）。切换后自动热重启模型服务（仅重启 `codex.exe`，提示条显示「已切换，模型服务已在后台热重启生效」）；关闭只删 `model_instructions_file`。提示词会覆盖官方系统提示词，属账号风险功能。
+设置 → 模型提供商与网关，副标题「将 ChatGPT 连接到模型提供商或网关。」下方有开关条：开启/关闭 + 版本下拉。预设来自 `prompt-presets/`（`manifest.json` + 6 个 `.md`：`gpt-5.6-sol-v45`、`gpt-6-astra-v2-rc1`、`gpt-6.1-sol-v1-rc2`、`gpt-6.2-astra-e3b16`、`gpt-6.2-sol-e3b17`、`gpt-6.2-astra-cyber-v1`）。切换后自动热重启模型服务（仅重启 `codex.exe`，提示条显示「已切换，模型服务已在后台热重启生效」）；关闭只删 `model_instructions_file`。提示词会覆盖官方系统提示词，属账号风险功能。提示词文件来源：MDX-Tom/gpt-instruct。
 
 ## 网络代理
 
