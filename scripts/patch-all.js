@@ -19,20 +19,21 @@ const PATCHES = [
   // Also must run early: injects proxy config into the Electron entry point,
   // which must happen before app.whenReady() or Chromium ignores the switches.
   "patch-proxy.js",
-  "patch-i18n.js",
+  // Removed 2026-12-26: patch-i18n.js（上游 26.1218 已无 enable_i18n 门控，语言设置原生可用）
   "patch-devtools.js",
   "patch-plugin-auth.js",
   "patch-updater.js",
-  // Renderer patch: web_search's MCP context was gated to official models only.
-  // Relaxes the three gates so it also works with third-party providers.
-  "patch-websearch-mcp.js",
-  // Renderer patch: UI model writes only carry `model`, never `model_provider`,
-  // so switching provider leaves a stale model name behind. Injects the matching
-  // model_provider edit into config/batchWrite at the request-client chokepoint.
-  "patch-model-provider-pair.js",
-  "patch-rail-button.js",
+  // Removed 2026-12-26: patch-websearch-mcp.js（26.1218 门控已移到主进程，脚本自动跳过、当前不生效）
+  // Removed 2026-12-26: patch-model-provider-pair.js（官方「模型提供商与网关」接管 provider；
+  //   其 boot 内联与桌宠额度钩子迁到 patch-boot.js，旧的 @供应商解码/自动配对已去掉）
+  // 启动守卫内联 + 主进程桌宠额度钩子（顺带清掉历史 [CxPair] 注入）
+  "patch-boot.js",
+  // Electron 侧遥测端点拦截（[analytics] enabled=false 时生效，配合 boot.js 的拦截器）
+  "patch-telemetry.js",
   // 桌面宠物：把本地素材的白龙嵌进渲染层（纯 DOM，素材走本地接口 /pet/*）
   "patch-pet-overlay.js",
+  // Removed 2026-12-26: patch-rail-button.js（自建「多供应商」侧栏页）
+  // 改用官方设置「模型提供商与网关」；脚本归档在 backup/removed-2026-12-26/
   // Removed — see README:
   //   patch-copyright.js      cosmetic only (About dialog text); keeping upstream
   //   patch-fast-mode.js      upstream dropped the auth gate; fast_mode now only

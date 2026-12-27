@@ -17,7 +17,11 @@ const { execSync } = require("child_process");
 
 const PROJECT_ROOT = path.resolve(__dirname, "..");
 const SRC_DIR = path.join(PROJECT_ROOT, "src");
-const OUT_DIR = path.join(PROJECT_ROOT, "out");
+// 允许用 CODEX_OUT_DIR 指定输出目录（默认 out/）：正在运行的旧产物会锁住 out/ 里的
+// exe/asar，此时可先构建到临时目录验证，等旧实例退出后再写回 out/。
+const OUT_DIR = process.env.CODEX_OUT_DIR
+  ? path.resolve(process.env.CODEX_OUT_DIR)
+  : path.join(PROJECT_ROOT, "out");
 
 const TARGET_TRIPLE_MAP = {
   "mac-arm64": "aarch64-apple-darwin",
@@ -86,14 +90,22 @@ function copyRecursive(src, dest) {
   return count;
 }
 
-/** 替代提示词随应用发布；启用时主进程会复制到 CODEX_HOME。 */
-function copySystemPrompt(destDir) {
-  const src = path.join(ROOT, "system-patch-prompt.md");
-  if (!fs.existsSync(src)) throw new Error("system-patch-prompt.md not found: " + src);
+/** 破甲提示词预设随应用发布：out/<app>/prompt-presets（主进程按钮启用时复制到 CODEX_HOME）。 */
+function copyPromptPresets(destDir) {
+  const src = path.join(ROOT, "prompt-presets");
+  if (!fs.existsSync(path.join(src, "manifest.json"))) {
+    throw new Error("prompt-presets/manifest.json not found: " + src);
+  }
   fs.mkdirSync(destDir, { recursive: true });
-  const dest = path.join(destDir, "system-patch-prompt.md");
-  fs.copyFileSync(src, dest);
-  console.log(`   [prompt] system-patch-prompt.md -> ${path.relative(ROOT, dest)}`);
+  const dest = path.join(destDir, "prompt-presets");
+  fs.mkdirSync(dest, { recursive: true });
+  let n = 0;
+  for (const f of fs.readdirSync(src)) {
+    const s = path.join(src, f), d = path.join(dest, f);
+    if (!fs.statSync(s).isFile()) continue;
+    fs.copyFileSync(s, d); n++;
+  }
+  console.log(`   [prompt] prompt-presets/ (${n} files) -> ${path.relative(ROOT, dest)}`);
 }
 
 /** 第三方模型条目模板随应用发布；主进程启动时复制到 CODEX_HOME。 */
@@ -271,14 +283,16 @@ function buildMac(platform) {
 // 打包后必须确认补丁真的进了 ASAR：少一个标记就说明 patch 没跑/没命中，不允许出包。
 const ASAR_MARKER_CHECKS = [
   {
-    re: /webview\/assets\/app-initial-.*\.js$/,
-    desc: "渲染层补丁",
-    markers: ["/* [CxPair] helper v11 */", "/* [CxPairRuntime] v3 */", "/* [CxRail] v1 */"],
+    desc: "渲染层补丁（桌宠）",
+    markers: ["/* [CxPet] v1 */"],
   },
   {
-    re: /\.vite\/build\/main-.*\.js$/,
-    desc: "主进程补丁",
+    desc: "主进程补丁（启动守卫）",
     markers: ["/* [CxBootInline] v2 */"],
+  },
+  {
+    desc: "主进程补丁（Electron 遥测拦截）",
+    markers: ["/* [CxTelemetryOff] v1 */"],
   },
 ];
 
@@ -287,37 +301,60 @@ function asarNativePath(file) {
   return String(file).replace(/^[\\/]+/, "").split(/[\\/]+/).join(path.sep);
 }
 
-/** 校验 ASAR 里必须带上的补丁标记；缺一个就退出，不出包。 */
-function verifyAsarMarkers(asarPath) {
-  let asar;
-  try { asar = require("@electron/asar"); }
-  catch (e) {
-    console.error("[x] 无法加载 @electron/asar，无法校验产物补丁标记");
+/**
+ * 校验补丁标记；缺一个就退出，不出包。
+ *
+ * 26.1103+ 上游把渲染层拆成上万个 chunk，标记不再集中在同一个文件里，
+ * 所以改成「逐个标记在整棵树里找」。为了速度直接在 _asar 目录上扫，
+ * 不逐个从 asar 里抽文件（抽一万个文件要几十秒）。
+ */
+function collectJsFiles(dir, out = []) {
+  let entries = [];
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return out; }
+  for (const e of entries) {
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) {
+      if (e.name === "node_modules") continue;
+      collectJsFiles(p, out);
+    } else if (e.name.endsWith(".js")) out.push(p);
+  }
+  return out;
+}
+
+function verifyAsarMarkers(asarPath, asarDirs) {
+  if (!fs.existsSync(asarPath)) {
+    console.error("[x] ASAR 不存在，无法校验补丁标记");
     process.exit(1);
   }
-  let files = [];
-  try { files = asar.listPackage(asarPath); }
-  catch (e) {
-    console.error("[x] 无法读取 ASAR 目录: " + e.message);
+  const dirs = (Array.isArray(asarDirs) ? asarDirs : [asarDirs]).filter((d) => fs.existsSync(d));
+  if (dirs.length === 0) {
+    console.error("[x] _asar 目录不存在，无法校验补丁标记");
     process.exit(1);
   }
-  const missing = [];
+
+  const wanted = [];
   for (const check of ASAR_MARKER_CHECKS) {
-    const hit = files.find((f) => check.re.test(String(f).replace(/\\/g, "/").replace(/^\/+/, "")));
-    if (!hit) { missing.push(check.desc + "：ASAR 里找不到对应的 bundle"); continue; }
-    let text = "";
-    try { text = asar.extractFile(asarPath, asarNativePath(hit)).toString("utf8"); }
-    catch (e) { missing.push(check.desc + "：读取 bundle 失败（" + e.message + "）"); continue; }
-    for (const marker of check.markers) {
-      if (!text.includes(marker)) missing.push(check.desc + "：缺少标记 " + marker);
+    for (const marker of check.markers) wanted.push({ desc: check.desc, marker, found: false });
+  }
+
+  const files = [];
+  for (const d of dirs) collectJsFiles(d, files);
+  for (const f of files) {
+    if (wanted.every((w) => w.found)) break;
+    let text;
+    try { text = fs.readFileSync(f, "utf8"); } catch { continue; }
+    for (const w of wanted) {
+      if (!w.found && text.includes(w.marker)) w.found = true;
     }
   }
+
+  const missing = wanted.filter((w) => !w.found);
   if (missing.length) {
-    console.error("[x] ASAR 补丁标记校验失败（补丁可能没跑或没命中）：");
-    for (const m of missing) console.error("    - " + m);
+    console.error("[x] 补丁标记校验失败（补丁可能没跑或没命中）：");
+    for (const m of missing) console.error("    - " + m.desc + "：缺少标记 " + m.marker);
     process.exit(1);
   }
-  console.log("   [ok] ASAR 补丁标记校验通过");
+  console.log(`   [ok] 补丁标记校验通过（扫了 ${files.length} 个 JS）`);
 }
 
 function buildWin(platform) {
@@ -361,7 +398,8 @@ function buildWin(platform) {
   // copyRecursive overwrites in place, so an existing tree is refreshed
   // without needing a bulk delete (which filesystem guards may block).
   copyRecursive(appDir, outApp);
-  copySystemPrompt(outApp);
+  copyPromptPresets(outApp);
+  try { const stale = path.join(outApp, "system-patch-prompt.md"); if (fs.existsSync(stale)) fs.unlinkSync(stale); } catch {}
   copyModelCatalogTemplate(outApp);
 
   // 桌宠素材跟随安装目录（不写 C 盘）：repo/pet-assets -> out/<app>/pet-assets
@@ -402,8 +440,16 @@ function buildWin(platform) {
   console.log("   [asar pack] _asar/ -> app.asar");
   execSync(`npx asar pack "${asarDir}" "${asarPath}"`);
 
+  // 26.1218+: 渲染层独立 webview.asar，从 _webview/ 重新打包（未解出时保留原包）
+  const webviewDir = path.join(platformDir, "_webview");
+  const webviewAsarPath = path.join(resourcesDir, "webview.asar");
+  if (fs.existsSync(webviewDir)) {
+    console.log("   [asar pack] _webview/ -> webview.asar");
+    execSync(`npx asar pack "${webviewDir}" "${webviewAsarPath}"`);
+  }
+
   // 补丁必须真的进了产物：少一个标记就说明 patch 没跑或没命中，直接失败不出包
-  verifyAsarMarkers(asarPath);
+  verifyAsarMarkers(asarPath, [asarDir, webviewDir]);
 
   // Compute new hash and patch exe
   const newHash = computeAsarHeaderHash(asarPath);
@@ -411,7 +457,13 @@ function buildWin(platform) {
 
   // Always reconcile the manifest, not only when the hash changed: a restored
   // host exe may carry a hash from a different app.asar revision.
-  const patched = patchExeManifestHash(outApp, newHash);
+  const manifestHashes = { "app.asar": newHash };
+  if (fs.existsSync(webviewAsarPath)) {
+    const webviewHash = computeAsarHeaderHash(webviewAsarPath);
+    manifestHashes["webview.asar"] = webviewHash;
+    console.log(`   [integrity] new webview hash: ${webviewHash.slice(0, 16)}...`);
+  }
+  const patched = patchExeManifestHash(outApp, manifestHashes);
   if (patched === 0) {
     console.error(
       "[x] no ASAR integrity manifest found in any exe; refusing to emit an unloadable build",
@@ -486,17 +538,25 @@ function computeAsarHeaderHash(asarPath) {
 const ASAR_MANIFEST_VALUE_PREFIX = '"alg":"SHA256","value":"';
 
 /**
- * Patch the ASAR integrity manifest value in every exe that carries one.
- * This does not rely on the previous hash string, so it also works when the
- * preserved host exe was built against a different app.asar revision.
+ * Patch ASAR integrity manifest values in every exe that carries them.
+ *
+ * 26.1218+ 的 manifest 有多条：
+ *   [{"file":"resources\\app.asar","alg":"SHA256","value":"..."},
+ *    {"file":"resources\\webview.asar","alg":"SHA256","value":"..."}]
+ * 按 file 名匹配后替换对应 value，不依赖旧哈希，所以也能修 preserved host exe
+ * 里对不上当前 revision 的旧值。
+ *
+ * @param {string|Record<string,string>} hashes app.asar 的哈希，或 { "app.asar": hash, "webview.asar": hash }
  */
-function patchExeManifestHash(outAppDir, newHash) {
-  if (!/^[0-9a-f]{64}$/i.test(newHash)) {
-    console.log("   [!] invalid asar hash, skipping exe patch");
-    return 0;
+function patchExeManifestHash(outAppDir, hashes) {
+  const map = typeof hashes === "string" ? { "app.asar": hashes } : hashes || {};
+  for (const [name, h] of Object.entries(map)) {
+    if (!/^[0-9a-f]{64}$/i.test(h)) {
+      console.log(`   [!] invalid asar hash for ${name}, skipping exe patch`);
+      return 0;
+    }
   }
 
-  const prefix = Buffer.from(ASAR_MANIFEST_VALUE_PREFIX, "ascii");
   let patched = 0;
 
   const candidates = fs
@@ -504,21 +564,35 @@ function patchExeManifestHash(outAppDir, newHash) {
     .filter((e) => e.isFile() && e.name.toLowerCase().endsWith(".exe"))
     .map((e) => path.join(outAppDir, e.name));
 
+  // JSON 是纯 ASCII，latin1 字符串的 index 与字节偏移一一对应
+  const MANIFEST_RE =
+    /"file":"(?:[^"]*\\\\)?([^"\\]+\.asar)","alg":"[^"]*","value":"([0-9a-f]{64})"/g;
+
   for (const exePath of candidates) {
     const buf = fs.readFileSync(exePath);
-    const idx = buf.indexOf(prefix);
-    if (idx < 0) continue;
-
-    const valueStart = idx + prefix.length;
-    const current = buf.slice(valueStart, valueStart + 64).toString("ascii");
-    if (!/^[0-9a-f]{64}$/i.test(current)) continue;
-
-    Buffer.from(newHash, "ascii").copy(buf, valueStart);
-    fs.writeFileSync(exePath, buf);
-    console.log(
-      `   [integrity] ${path.basename(exePath)} manifest ${current.slice(0, 16)}... -> ${newHash.slice(0, 16)}...`,
-    );
-    patched++;
+    const text = buf.toString("latin1");
+    MANIFEST_RE.lastIndex = 0;
+    let m;
+    let changed = 0;
+    while ((m = MANIFEST_RE.exec(text))) {
+      const base = m[1];
+      const want = map[base];
+      if (!want) continue;
+      if (m[2].toLowerCase() === want.toLowerCase()) {
+        changed++;
+        continue;
+      }
+      const valueStart = m.index + m[0].length - 65; // value 后还有一个闭合引号
+      Buffer.from(want, "ascii").copy(buf, valueStart);
+      console.log(
+        `   [integrity] ${path.basename(exePath)} ${base} manifest ${m[2].slice(0, 16)}... -> ${want.slice(0, 16)}...`,
+      );
+      changed++;
+    }
+    if (changed > 0) {
+      fs.writeFileSync(exePath, buf);
+      patched++;
+    }
   }
 
   return patched;

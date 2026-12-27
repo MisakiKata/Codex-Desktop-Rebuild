@@ -62,12 +62,11 @@ function httpGet(url) {
 
 function curlDownload(url, dest, label) {
   console.log(`  [dl] ${label}`);
-  // MS 下载 CDN 返回 http:// 链接；本环境网络层对该域名透明 MITM
-  // （证书主机名不匹配），且 CDN 中继要求携带 UA，否则 403。
-  // 统一升级为 https + -k + UA + 绕过代理，正常网络环境下同样可用。
-  const fixedUrl = url.replace(/^http:/, "https:");
+  // MS 下载 CDN 要求原始协议（http://）访问，升级成 https 会被 403
+  // （Deny-Reason: hotload ports or protocol not match）。直连带 UA 即可。
+  const fixedUrl = url;
   execSync(
-    `curl -L -k --noproxy '*' --retry 3 --retry-delay 2 ` +
+    `curl -L -k -f --noproxy '*' --retry 3 --retry-delay 2 ` +
       `-A "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" ` +
       `-o "${dest}" "${fixedUrl}"`,
     { stdio: "inherit" }
@@ -292,6 +291,14 @@ function assembleOutput(resourcesDir, destDir, label) {
   const asarDest = path.join(destDir, "_asar");
   console.log("   [asar extract] -> _asar/");
   execSync(`npx asar extract "${asarPath}" "${asarDest}"`);
+
+  // 1b. 26.1218+: 渲染层搬到独立的 resources/webview.asar，单独解到 _webview/
+  const webviewAsar = path.join(resourcesDir, "webview.asar");
+  if (fs.existsSync(webviewAsar)) {
+    const webviewDest = path.join(destDir, "_webview");
+    console.log("   [asar extract] webview.asar -> _webview/");
+    execSync(`npx asar extract "${webviewAsar}" "${webviewDest}"`);
+  }
 
   // 2. Copy app.asar.unpacked/ as-is (native modules)
   const unpackedSrc = path.join(resourcesDir, "app.asar.unpacked");

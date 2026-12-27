@@ -48,26 +48,27 @@ function collectPatches(ast, source) {
     if (!UPDATER_METHODS.has(keyName)) return;
 
     const fn = node.value;
-    if (fn?.type !== "FunctionExpression") {
-      unsupported.push(keyName);
-      return;
-    }
-    const body = fn.body;
-    if (!body || body.type !== "BlockStatement") {
-      unsupported.push(keyName);
-      return;
-    }
-    if (body.body.length !== 1) {
-      unsupported.push(keyName);
-      return;
-    }
-    const ret = body.body[0];
-    if (ret.type !== "ReturnStatement" || !ret.argument) {
+    // 26.1103+ 变成了箭头表达式直接返回：
+    //   shouldIncludeUpdater:(e,t,r=process.env)=>v.shouldIncludeSparkle(...)||v.shouldIncludeWindowsUpdater(...)
+    // 老版本是 function(){ return ... }。两种都认。
+    const retArg = (() => {
+      if (!fn) return null;
+      if (fn.type === "ArrowFunctionExpression" && fn.body.type !== "BlockStatement") {
+        return fn.body;
+      }
+      if (fn.type !== "FunctionExpression" && fn.type !== "ArrowFunctionExpression") return null;
+      const body = fn.body;
+      if (!body || body.type !== "BlockStatement" || body.body.length !== 1) return null;
+      const ret = body.body[0];
+      if (ret.type !== "ReturnStatement" || !ret.argument) return null;
+      return ret.argument;
+    })();
+    if (!retArg) {
       unsupported.push(keyName);
       return;
     }
 
-    const retSrc = source.slice(ret.argument.start, ret.argument.end);
+    const retSrc = source.slice(retArg.start, retArg.end);
     if (retSrc === "!1") {
       already.push(keyName);
       return;
@@ -75,8 +76,8 @@ function collectPatches(ast, source) {
 
     patches.push({
       id: keyName,
-      start: ret.argument.start,
-      end: ret.argument.end,
+      start: retArg.start,
+      end: retArg.end,
       replacement: "!1",
       original: retSrc.length > 50 ? retSrc.slice(0, 47) + "..." : retSrc,
     });

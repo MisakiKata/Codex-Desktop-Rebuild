@@ -15,7 +15,7 @@
 const fs = require("fs");
 const path = require("path");
 const { parse } = require("acorn");
-const { locateBundles, relPath, SRC_DIR } = require("./patch-util");
+const { locateBundles, relPath, SRC_DIR, hasWebviewAssets } = require("./patch-util");
 
 // ──────────────────────────────────────────────
 //  AST walker
@@ -44,6 +44,29 @@ function walk(node, visitor, parent) {
 
 // Structural markers for sunset functions (i18n keys present in the sunset UI)
 const SUNSET_MARKERS = ["appSunset", "app.sunset", "sunset"];
+
+/**
+ * 26.1103+ 的门控不再是可 AST 识别的组件形状，而是压缩后的单行判断：
+ *   if((0,eE.Zj)("2929582856")){ ...整屏 Update required... }
+ * 这里按「调用点 + gate id」做文本级替换，压缩变量名变化也不受影响。
+ */
+const GATE_CALL_RE =
+  /(?:\(\s*0\s*,\s*)?[A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*\)?\s*\(\s*[`"']2929582856[`"']\s*\)/g;
+
+function collectTextPatches(source) {
+  const out = [];
+  let m;
+  GATE_CALL_RE.lastIndex = 0;
+  while ((m = GATE_CALL_RE.exec(source))) {
+    out.push({
+      start: m.index,
+      end: m.index + m[0].length,
+      original: m[0],
+      replacement: "(!1/* [CxSunset] gate off */)",
+    });
+  }
+  return out;
+}
 
 /**
  * Detect the "sunset gate guard" component shape used by newer builds:
@@ -217,9 +240,7 @@ function main() {
 
   const platforms = platform
     ? [platform]
-    : ["mac-arm64", "mac-x64", "win"].filter((p) =>
-        fs.existsSync(path.join(SRC_DIR, p, "_asar", "webview", "assets")),
-      );
+    : ["mac-arm64", "mac-x64", "win"].filter((p) => hasWebviewAssets(p));
 
   // The sunset gate moved out of index-*.js into the lazily-loaded app shell
   // chunk (app-initial-*.js in 26.1013+). Scan every JS chunk instead of
@@ -228,17 +249,13 @@ function main() {
     /^(am|ar|bg|bn|bs|ca|cs|da|de|el|en|es|et|fa|fil|fi|fr|gu|hi|hr|hu|hy|id|is|it|ja|ka|kk|kn|ko|lt|lv|mk|ml|mn|mr|ms|my|nb|nl|no|pa|pl|pt|ro|ru|sk|sl|so|sq|sr|sv|sw|ta|te|th|tl|tr|uk|ur|vi|zh)-/;
 
   const bundles = [];
+  const { findChunks } = require("./patch-util");
   for (const plat of platforms) {
-    const assetsDir = path.join(SRC_DIR, plat, "_asar", "webview", "assets");
-    if (!fs.existsSync(assetsDir)) continue;
-    for (const f of fs.readdirSync(assetsDir)) {
-      if (!f.endsWith(".js")) continue;
-      if (LOCALE_RE.test(f)) continue;
-      const fp = path.join(assetsDir, f);
-      const src = fs.readFileSync(fp, "utf-8");
-      if (src.includes("appSunset") || src.includes("app.sunset")) {
-        bundles.push({ platform: plat, path: fp });
-      }
+    // 26.1103+ 把渲染层拆进 assets/async/*.js，必须递归找
+    const found = findChunks({ dir: "assets", needles: ["appSunset", "app.sunset"], platform: plat });
+    for (const hit of found) {
+      if (LOCALE_RE.test(path.basename(hit.path))) continue;
+      bundles.push({ platform: plat, path: hit.path });
     }
   }
 
@@ -259,7 +276,16 @@ function main() {
     const ast = parse(source, { ecmaVersion: "latest", sourceType: "module" });
     console.log(`   parse: ${Date.now() - t0}ms`);
 
-    const patches = collectPatches(ast, source);
+    let patches = collectPatches(ast, source);
+    let mode = "ast";
+    if (patches.length === 0 && source.includes("2929582856")) {
+      const tp = collectTextPatches(source);
+      if (tp.length) {
+        patches = tp;
+        mode = "text";
+        console.log(`   [i] AST 未命中，改用调用点文本匹配（${tp.length} 处）`);
+      }
+    }
 
     if (patches.length === 0) {
       if (source.includes("2929582856")) {
@@ -292,7 +318,7 @@ function main() {
     }
 
     fs.writeFileSync(bundle.path, code, "utf-8");
-    console.log(`   [ok] Sunset gate disabled: ${patches.length} gate calls -> !1`);
+    console.log(`   [ok] Sunset gate disabled (${mode}): ${patches.length} gate calls -> !1`);
     totalPatched += patches.length;
 
     if (code.includes("2929582856")) {

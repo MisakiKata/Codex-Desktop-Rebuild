@@ -15,7 +15,7 @@
 const fs = require("fs");
 const path = require("path");
 const { parse } = require("acorn");
-const { SRC_DIR, relPath } = require("./patch-util");
+const { SRC_DIR, relPath, hasWebviewAssets, webviewAssetsDir } = require("./patch-util");
 
 function walk(node, visitor) {
   if (!node || typeof node !== "object") return;
@@ -361,19 +361,41 @@ function findFeatureDefaultPatches(ast, source) {
   return patches;
 }
 
+/**
+ * 26.1103+ 的门控不再包在 hook 函数里，而是直接 `(0,d.Zj)("410262010")`。
+ * 按已知 ID 做文本级替换，比 AST 稳（压缩后的成员名会变，ID 不会）。
+ */
+const GATE_CALL_RE =
+  /(?:\(\s*0\s*,\s*)?([A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*)\)?\s*\(\s*["'`](\d{6,})["'`]\s*\)/g;
+
+function findGateIdPatches(source) {
+  const out = [];
+  let m;
+  GATE_CALL_RE.lastIndex = 0;
+  while ((m = GATE_CALL_RE.exec(source))) {
+    if (!KNOWN_AVAILABILITY_GATE_IDS.includes(m[2])) continue;
+    out.push({
+      id: `statsig_gate_${m[2]}`,
+      start: m.index,
+      end: m.index + m[0].length,
+      original: m[0],
+      replacement: "!0",
+    });
+  }
+  return out;
+}
+
 // ── Target location ──
 
 function locateTargets(platform) {
   const platforms = platform
     ? [platform]
-    : ["mac-arm64", "mac-x64", "win"].filter((p) =>
-        fs.existsSync(path.join(SRC_DIR, p, "_asar", "webview", "assets")),
-      );
+    : ["mac-arm64", "mac-x64", "win"].filter((p) => hasWebviewAssets(p));
 
   const targets = [];
 
   for (const plat of platforms) {
-    const assetsDir = path.join(SRC_DIR, plat, "_asar", "webview", "assets");
+    const assetsDir = webviewAssetsDir(plat);
     if (!fs.existsSync(assetsDir)) continue;
 
     for (const f of fs.readdirSync(assetsDir)) {
@@ -415,14 +437,31 @@ function locateTargets(platform) {
       }
     }
 
+    // Rule 7: 26.1103+ 的 Statsig 门控散在 assets/async 里，按 ID 递归定位
+    {
+      const { findChunks } = require("./patch-util");
+      for (const hit of findChunks({
+        dir: "assets",
+        needles: KNOWN_AVAILABILITY_GATE_IDS,
+        platform: plat,
+      })) {
+        targets.push({ platform: plat, path: hit.path, rules: ["gateid"] });
+      }
+    }
+
     // Rule 4: main process — force default features
     const buildDir = path.join(SRC_DIR, plat, "_asar", ".vite", "build");
     if (fs.existsSync(buildDir)) {
       for (const f of fs.readdirSync(buildDir)) {
-        if (!f.startsWith("main-") || !f.endsWith(".js")) continue;
+        if (!f.endsWith(".js")) continue;
         const fp = path.join(buildDir, f);
         const src = fs.readFileSync(fp, "utf-8");
-        if (src.includes("externalBrowserUseAllowed") && src.includes("computerUse")) {
+        // 26.1218 起主进程不再有 main-*.js：默认 features 对象在 early-bootstrap-* 里，
+        // isAvailable 过滤与 peer-auth 判定也在 early-bootstrap / app-server-host，按内容选。
+        if (
+          (src.includes("externalBrowserUseAllowed") && src.includes("computerUse")) ||
+          src.includes("shouldIncludeBrowserUsePeerAuthorization")
+        ) {
           targets.push({ platform: plat, path: fp, rules: ["features"] });
         }
       }
@@ -482,6 +521,8 @@ function main() {
       patches.push(...findFeatureDefaultPatches(ast, source));
     if (bundle.rules.includes("goal"))
       patches.push(...findGoalGatePatches(ast, source));
+    if (bundle.rules.includes("gateid"))
+      patches.push(...findGateIdPatches(source));
 
     if (patches.length === 0) {
       if (remainingBefore.length > 0) {

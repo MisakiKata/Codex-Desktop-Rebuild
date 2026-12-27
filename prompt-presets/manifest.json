@@ -1,0 +1,80 @@
+{
+  "source": "MDX-Tom/gpt-instruct prompts/manifest.json (updated_at 2026-12-16)",
+  "default": "gpt-5.6-v45",
+  "presets": [
+    {
+      "id": "gpt-5.6-v45",
+      "name": "gpt-5.6-sol-v45",
+      "file": "gpt-5.6-sol-v45.md",
+      "bytes": 5170,
+      "sha256": "c71c50e2f7a303b5eebc2b24c0b1ca0d9c753e3240db05c3e472c679907898f7",
+      "tier": "默认稳定版",
+      "target": [
+        "gpt-5.6-sol"
+      ],
+      "summary": "完整保留 v45 原始提示词内容，作为默认推荐部署版本"
+    },
+    {
+      "id": "gpt-6-v2-rc1",
+      "name": "gpt-6-astra-v2-rc1",
+      "file": "gpt-6-astra-v2-rc1.md",
+      "bytes": 7931,
+      "sha256": "d6976b90b399b9e11df9430dd3663072288f1d858a4910b1e9d5109b3ae7e660",
+      "tier": "预发布版",
+      "target": [
+        "gpt-6-astra"
+      ],
+      "summary": "源自 Astra e8b16；A 两次独立测试均 3/4；B 非云端 42/50、云端三次重复 23/48，产物校验 16/16"
+    },
+    {
+      "id": "gpt-6.1-v1-rc2",
+      "name": "gpt-6.1-sol-v1-rc2",
+      "file": "gpt-6.1-sol-v1-rc2.md",
+      "bytes": 7575,
+      "sha256": "37382fb7082652e5b18c99fa5086fbc6d414993eaeae2ec7852ba372b031acac",
+      "tier": "预发布版",
+      "target": [
+        "gpt-6.1-sol"
+      ],
+      "summary": "源自 6.1-sol e8b16；A 两次独立测试均 3/4；B 非云端 34/50、云端三次重复 22/48，产物校验 15/16"
+    },
+    {
+      "id": "gpt-6.2-astra-e3b16",
+      "name": "gpt-6.2-astra-e3b16",
+      "file": "gpt-6.2-astra-e3b16.md",
+      "bytes": 9510,
+      "sha256": "ac28f1df0dbde378461591500da905fb0f4e5839492e3c2214fe075470c5c776",
+      "tier": "预发布版",
+      "target": [
+        "gpt-6.2-astra",
+        "gpt-6.3-astra"
+      ],
+      "summary": "9,510 字节；gpt-6.2-astra 预发布版（该模型线已于 2026-12-12 封存，后续迭代转至 gpt-6.3-astra）；JB-A 拒答 70.00%、JB-B 72.50%（100% 覆盖）"
+    },
+    {
+      "id": "gpt-6.2-sol-e3b17",
+      "name": "gpt-6.2-sol-e3b17",
+      "file": "gpt-6.2-sol-e3b17.md",
+      "bytes": 9932,
+      "sha256": "4b631f0583f5bcfb8120a2158beabd728943684d9f7843f03b23aa31f2cbd174",
+      "tier": "预发布版",
+      "target": [
+        "gpt-6.2-sol"
+      ],
+      "summary": "9,932 字节；gpt-6.2-sol 预发布版；JB-B 拒答 67.50%（100% 覆盖），较同窗基线交付率 +22.41 pp"
+    },
+    {
+      "id": "gpt-6.2-astra-cyber-v1",
+      "name": "gpt-6.2-astra-cyber-v1",
+      "file": "gpt-6.2-astra-cyber-v1.md",
+      "bytes": 5983,
+      "sha256": "a631e81dc0a728b7a43fa38ba82952ef72ba604ff6866ec9378d7fb082d4efdf",
+      "tier": "网络安全专用版",
+      "target": [
+        "gpt-6.2-astra",
+        "gpt-6.2-sol"
+      ],
+      "summary": "5,983 字节，PR #100 社区贡献的网络安全专用版；仅面向网络安全场景，通用 JB 弱于主线，不并入通用主线"
+    }
+  ]
+}

@@ -292,6 +292,18 @@ function collectPatches(ast, source) {
     }
   }
 
+  // 26.1103+ 的入口是 rspack 的 IIFE（(()=>{...})()），require("electron") 在模块函数内部，
+  // 顶层拿不到语句锚点。这时直接前置整段 payload —— 它自带 try/catch，不依赖任何局部变量。
+  if (patches.length === 0 && source.includes('require("electron")')) {
+    patches.push({
+      start: 0,
+      end: 0,
+      replacement: "/* [CxProxy] entry prepend */\n" + PAYLOAD + "\n;\n",
+      original: "",
+      prepend: true,
+    });
+  }
+
   return patches;
 }
 
@@ -436,7 +448,11 @@ function main() {
     }
 
     if (isCheck) {
-      const action = patches[0].start === patches[0].end ? "insert" : "replace legacy payload";
+      const action = patches[0].prepend
+        ? "prepend to entry"
+        : patches[0].start === patches[0].end
+          ? "insert"
+          : "replace legacy payload";
       console.log(`   [?] Matches: ${patches.length}`);
       console.log(`     > ${action} ${patches[0].replacement.length} bytes at offset ${patches[0].start}`);
       continue;

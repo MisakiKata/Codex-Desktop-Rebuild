@@ -89,6 +89,21 @@ const RULES = [
     },
   },
   {
+    // 26.1103+ 的右键菜单不再叫 allowInspectElement，而是
+    //   showInspectElement: this.options.allowInspectElement
+    id: "showInspectElement",
+    match(node, source) {
+      if (node.type !== "Property") return null;
+      if (getPropertyName(node.key) !== "showInspectElement") return null;
+      const val = node.value;
+      const valSrc = source.slice(val.start, val.end);
+      if (valSrc === "!0") return null;
+      if (!valSrc.includes("allowInspectElement") && !valSrc.includes("allowInspect"))
+        return null;
+      return { start: val.start, end: val.end, replacement: "!0", original: valSrc };
+    },
+  },
+  {
     id: "devTools",
     match(node, source) {
       if (node.type !== "Property") return null;
@@ -112,11 +127,25 @@ function main() {
   const isCheck = args.includes("--check");
   const platform = args.find((a) => ["mac-arm64", "mac-x64", "win"].includes(a));
 
-  const bundles = locateBundles({
+  const { mainEntry, findChunks } = require("./patch-util");
+  // 26.1103+ 主进程拆成 early-bootstrap + 多个分块，窗口配置在 -916 里，
+  // 所以按内容扫全部主进程 JS，而不是只认入口。
+  const bundles = [];
+  const seenPath = new Set();
+  const push = (b) => {
+    if (seenPath.has(b.path)) return;
+    seenPath.add(b.path);
+    bundles.push(b);
+  };
+  for (const b of findChunks({
     dir: "build",
-    pattern: /^main(-[^.]+)?\.js$/,
+    needles: ["allowDevtools", "allowInspectElement"],
     platform,
-  });
+  })) push(b);
+  for (const b of mainEntry({ platform })) push(b);
+  if (bundles.length === 0) {
+    for (const b of locateBundles({ dir: "build", pattern: /^main(-[^.]+)?\.js$/, platform })) push(b);
+  }
 
   if (bundles.length === 0) {
     console.error("[x] No main bundle found");
